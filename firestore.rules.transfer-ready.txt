@@ -1,0 +1,378 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn()
+        && request.auth.uid == 'Xi8jYSruj5SlBu64MOdJt4N4I8Z2';
+    }
+
+    function userPath(userId) {
+      return /databases/$(database)/documents/users/$(userId);
+    }
+
+    function servicePath(serviceId) {
+      return /databases/$(database)/documents/services/$(serviceId);
+    }
+
+    function slotPath(slotId) {
+      return /databases/$(database)/documents/bookingSlots/$(slotId);
+    }
+
+    function appointmentPath(appointmentId) {
+      return /databases/$(database)/documents/appointments/$(appointmentId);
+    }
+
+    function reviewPath(reviewId) {
+      return /databases/$(database)/documents/reviews/$(reviewId);
+    }
+
+    function isVerifiedClient() {
+      return signedIn()
+        && request.auth.token.email_verified == true
+        && exists(userPath(request.auth.uid))
+        && get(userPath(request.auth.uid)).data.role == 'client';
+    }
+
+    function validNewClientProfile(userId) {
+      return request.resource.data.keys().hasAll([
+          'uid', 'name', 'email', 'phone', 'role', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'uid', 'name', 'email', 'phone', 'role', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.uid == userId
+        && request.resource.data.role == 'client'
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 80
+        && request.resource.data.email is string
+        && request.resource.data.email.size() > 3
+        && request.resource.data.email.size() <= 254
+        && request.resource.data.phone is string
+        && request.resource.data.phone.size() >= 7
+        && request.resource.data.phone.size() <= 30
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    match /users/{userId} {
+      allow read: if (signedIn() && request.auth.uid == userId) || isAdmin();
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && validNewClientProfile(userId);
+
+      allow update: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasAll([
+          'uid', 'name', 'email', 'phone', 'role', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'uid', 'name', 'email', 'phone', 'role', 'createdAt', 'updatedAt',
+          'about', 'birthDate'
+        ])
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 80
+        && request.resource.data.phone is string
+        && request.resource.data.phone.size() >= 7
+        && request.resource.data.phone.size() <= 30
+        && request.resource.data.updatedAt == request.time
+        && (!request.resource.data.keys().hasAny(['about'])
+          || (request.resource.data.about is string
+            && request.resource.data.about.size() <= 500))
+        && (!request.resource.data.keys().hasAny(['birthDate'])
+          || (request.resource.data.birthDate is string
+            && request.resource.data.birthDate.size() <= 10));
+
+      allow delete: if false;
+    }
+
+    match /services/{serviceId} {
+      allow read: if isAdmin()
+        || (isVerifiedClient() && resource.data.active == true);
+      allow create, update, delete: if isAdmin();
+    }
+
+    // A client may read only open time slots. The master owns schedule maintenance.
+    match /bookingSlots/{slotId} {
+      // Verified clients may read open slots and the booked slot tied to their own appointment.
+      allow read: if isAdmin()
+        || (isVerifiedClient() && (
+          resource.data.status == 'available'
+          || resource.data.bookedBy == request.auth.uid
+        ));
+
+      allow create, delete: if isAdmin();
+
+      // A client can reserve an open slot, cancel a booking, or move an existing booking.
+      allow update: if isAdmin()
+        || (
+          // Original booking behavior is preserved unchanged.
+          isVerifiedClient()
+          && resource.data.slotId == slotId
+          && resource.data.status == 'available'
+          && request.resource.data.status == 'booked'
+          && request.resource.data.bookedBy == request.auth.uid
+          && request.resource.data.appointmentId is string
+          && request.resource.data.bookedAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'bookedBy', 'appointmentId', 'bookedAt', 'updatedAt'
+          ])
+          && existsAfter(appointmentPath(request.resource.data.appointmentId))
+          && getAfter(appointmentPath(request.resource.data.appointmentId)).data.uid == request.auth.uid
+          && getAfter(appointmentPath(request.resource.data.appointmentId)).data.slotId == slotId
+          && getAfter(appointmentPath(request.resource.data.appointmentId)).data.date == resource.data.date
+          && getAfter(appointmentPath(request.resource.data.appointmentId)).data.time == resource.data.time
+        )
+        || (
+          // Original cancellation behavior is preserved unchanged.
+          isVerifiedClient()
+          && resource.data.slotId == slotId
+          && resource.data.status == 'booked'
+          && resource.data.bookedBy == request.auth.uid
+          && resource.data.appointmentId is string
+          && request.resource.data.status == 'available'
+          && request.resource.data.slotId == resource.data.slotId
+          && request.resource.data.date == resource.data.date
+          && request.resource.data.time == resource.data.time
+          && request.resource.data.updatedAt == request.time
+          && !request.resource.data.keys().hasAny(['bookedBy', 'appointmentId', 'bookedAt'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'bookedBy', 'appointmentId', 'bookedAt', 'updatedAt'
+          ])
+          && existsAfter(appointmentPath(resource.data.appointmentId))
+          && getAfter(appointmentPath(resource.data.appointmentId)).data.uid == request.auth.uid
+          && getAfter(appointmentPath(resource.data.appointmentId)).data.status == 'cancelled'
+          && getAfter(appointmentPath(resource.data.appointmentId)).data.slotId == slotId
+          && getAfter(appointmentPath(resource.data.appointmentId)).data.date == resource.data.date
+          && getAfter(appointmentPath(resource.data.appointmentId)).data.time == resource.data.time
+        )
+        || (
+          // New slot during a move: it is reserved for the same appointment in one transaction.
+          isVerifiedClient()
+          && resource.data.slotId == slotId
+          && resource.data.status == 'available'
+          && request.resource.data.status == 'booked'
+          && request.resource.data.bookedBy == request.auth.uid
+          && request.resource.data.appointmentId is string
+          && request.resource.data.bookedAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'bookedBy', 'appointmentId', 'bookedAt', 'updatedAt'
+          ])
+          && existsAfter(appointmentPath(request.resource.data.appointmentId))
+          && getAfter(appointmentPath(request.resource.data.appointmentId)).data.uid == request.auth.uid
+          && getAfter(appointmentPath(request.resource.data.appointmentId)).data.status == 'booked'
+          && getAfter(appointmentPath(request.resource.data.appointmentId)).data.slotId == slotId
+          && getAfter(appointmentPath(request.resource.data.appointmentId)).data.date == resource.data.date
+          && getAfter(appointmentPath(request.resource.data.appointmentId)).data.time == resource.data.time
+          && getAfter(appointmentPath(request.resource.data.appointmentId)).data.movedAt == request.time
+        )
+        || (
+          // Old slot during a move: it is released only when the appointment points to a different slot.
+          isVerifiedClient()
+          && resource.data.slotId == slotId
+          && resource.data.status == 'booked'
+          && resource.data.bookedBy == request.auth.uid
+          && resource.data.appointmentId is string
+          && request.resource.data.status == 'available'
+          && request.resource.data.slotId == resource.data.slotId
+          && request.resource.data.date == resource.data.date
+          && request.resource.data.time == resource.data.time
+          && request.resource.data.updatedAt == request.time
+          && !request.resource.data.keys().hasAny(['bookedBy', 'appointmentId', 'bookedAt'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'bookedBy', 'appointmentId', 'bookedAt', 'updatedAt'
+          ])
+          && existsAfter(appointmentPath(resource.data.appointmentId))
+          && getAfter(appointmentPath(resource.data.appointmentId)).data.uid == request.auth.uid
+          && getAfter(appointmentPath(resource.data.appointmentId)).data.status == 'booked'
+          && getAfter(appointmentPath(resource.data.appointmentId)).data.slotId != slotId
+          && getAfter(appointmentPath(resource.data.appointmentId)).data.movedAt == request.time
+        );
+    }
+
+    match /appointments/{appointmentId} {
+      allow read: if isAdmin()
+        || (isVerifiedClient() && resource.data.uid == request.auth.uid);
+
+      allow create: if isVerifiedClient()
+        && request.resource.data.keys().hasAll([
+          'uid', 'slotId', 'clientName', 'clientPhone', 'serviceId',
+          'serviceName', 'minutes', 'price', 'date', 'time', 'status', 'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'uid', 'slotId', 'clientName', 'clientPhone', 'serviceId',
+          'serviceName', 'minutes', 'price', 'date', 'time', 'paymentMethod',
+          'wishes', 'status', 'createdAt'
+        ])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'booked'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.slotId is string
+        && request.resource.data.date is string
+        && request.resource.data.time is string
+        // New app versions provide both fields. Older app versions may omit them.
+        && (!request.resource.data.keys().hasAny(['paymentMethod'])
+          || request.resource.data.paymentMethod in ['cash', 'transfer'])
+        && (!request.resource.data.keys().hasAny(['wishes'])
+          || (request.resource.data.wishes is string
+            && request.resource.data.wishes.size() <= 500))
+        && request.resource.data.clientName == get(userPath(request.auth.uid)).data.name
+        && request.resource.data.clientPhone == get(userPath(request.auth.uid)).data.phone
+        && exists(servicePath(request.resource.data.serviceId))
+        && get(servicePath(request.resource.data.serviceId)).data.active == true
+        && request.resource.data.serviceName == get(servicePath(request.resource.data.serviceId)).data.name
+        && request.resource.data.price == get(servicePath(request.resource.data.serviceId)).data.price
+        && request.resource.data.minutes == get(servicePath(request.resource.data.serviceId)).data.minutes
+        && existsAfter(slotPath(request.resource.data.slotId))
+        && getAfter(slotPath(request.resource.data.slotId)).data.status == 'booked'
+        && getAfter(slotPath(request.resource.data.slotId)).data.bookedBy == request.auth.uid
+        && getAfter(slotPath(request.resource.data.slotId)).data.appointmentId == appointmentId
+        && getAfter(slotPath(request.resource.data.slotId)).data.slotId == request.resource.data.slotId
+        && getAfter(slotPath(request.resource.data.slotId)).data.date == request.resource.data.date
+        && getAfter(slotPath(request.resource.data.slotId)).data.time == request.resource.data.time;
+
+      // A client may cancel their own booking or move it to another free slot.
+      allow update: if isAdmin() || (
+        // Original cancellation permission is preserved unchanged.
+        isVerifiedClient()
+        && resource.data.uid == request.auth.uid
+        && resource.data.status == 'booked'
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.slotId == resource.data.slotId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'cancelledAt'
+        ])
+        && request.resource.data.status == 'cancelled'
+        && request.resource.data.cancelledAt == request.time
+        && existsAfter(slotPath(resource.data.slotId))
+        && getAfter(slotPath(resource.data.slotId)).data.status == 'available'
+        && getAfter(slotPath(resource.data.slotId)).data.slotId == resource.data.slotId
+        && getAfter(slotPath(resource.data.slotId)).data.date == resource.data.date
+        && getAfter(slotPath(resource.data.slotId)).data.time == resource.data.time
+        && !getAfter(slotPath(resource.data.slotId)).data.keys().hasAny([
+          'bookedBy', 'appointmentId', 'bookedAt'
+        ])
+      ) || (
+        // A move is accepted only when the new slot is reserved and the old one is released in the same transaction.
+        isVerifiedClient()
+        && resource.data.uid == request.auth.uid
+        && resource.data.status == 'booked'
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.status == 'booked'
+        && request.resource.data.slotId is string
+        && request.resource.data.slotId != resource.data.slotId
+        && request.resource.data.date is string
+        && request.resource.data.time is string
+        && request.resource.data.movedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'slotId', 'date', 'time', 'movedAt'
+        ])
+        && existsAfter(slotPath(request.resource.data.slotId))
+        && getAfter(slotPath(request.resource.data.slotId)).data.status == 'booked'
+        && getAfter(slotPath(request.resource.data.slotId)).data.slotId == request.resource.data.slotId
+        && getAfter(slotPath(request.resource.data.slotId)).data.bookedBy == request.auth.uid
+        && getAfter(slotPath(request.resource.data.slotId)).data.appointmentId == appointmentId
+        && getAfter(slotPath(request.resource.data.slotId)).data.date == request.resource.data.date
+        && getAfter(slotPath(request.resource.data.slotId)).data.time == request.resource.data.time
+        && getAfter(slotPath(request.resource.data.slotId)).data.bookedAt == request.time
+        && getAfter(slotPath(request.resource.data.slotId)).data.updatedAt == request.time
+        && existsAfter(slotPath(resource.data.slotId))
+        && getAfter(slotPath(resource.data.slotId)).data.status == 'available'
+        && getAfter(slotPath(resource.data.slotId)).data.slotId == resource.data.slotId
+        && getAfter(slotPath(resource.data.slotId)).data.date == resource.data.date
+        && getAfter(slotPath(resource.data.slotId)).data.time == resource.data.time
+        && getAfter(slotPath(resource.data.slotId)).data.updatedAt == request.time
+        && !getAfter(slotPath(resource.data.slotId)).data.keys().hasAny([
+          'bookedBy', 'appointmentId', 'bookedAt'
+        ])
+      );
+
+      // Only the master may permanently delete appointment documents.
+      allow delete: if isAdmin();
+    }
+
+    // Promotion cards may be read only by verified clients while published.
+    // Only the dedicated master account can create, edit, publish, hide or delete them.
+    match /promotions/{promotionId} {
+      allow read: if isAdmin()
+        || (isVerifiedClient() && resource.data.active == true);
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Client reviews: one review per appointment (document id == appointment id).
+    // A verified client may create an unpublished review only for their own booked
+    // appointment and only with the appointment's own name/service/date/time.
+    // The 45-minute prompt delay is enforced by the app UI; these rules enforce
+    // ownership, initial unpublished state and prevent duplicates/forgery.
+    // Only the master may moderate (publish/hide). Published reviews contain no
+    // contacts and may be listed publicly for the showcase.
+    match /reviews/{reviewId} {
+      allow read: if isAdmin()
+        || resource.data.published == true
+        || (signedIn() && resource.data.clientUid == request.auth.uid);
+
+      allow create: if isVerifiedClient()
+        && reviewId == request.resource.data.appointmentId
+        && request.resource.data.reviewId == reviewId
+        && request.resource.data.keys().hasAll([
+          'reviewId', 'appointmentId', 'clientUid', 'clientName', 'serviceName',
+          'appointmentDate', 'appointmentTime', 'rating', 'comment', 'published', 'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'reviewId', 'appointmentId', 'clientUid', 'clientName', 'serviceName',
+          'appointmentDate', 'appointmentTime', 'rating', 'comment', 'published', 'createdAt'
+        ])
+        && request.resource.data.clientUid == request.auth.uid
+        && request.resource.data.published == false
+        && request.resource.data.rating is int
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5
+        && request.resource.data.clientName is string
+        && request.resource.data.clientName.size() > 0
+        && request.resource.data.clientName.size() <= 80
+        && request.resource.data.serviceName is string
+        && request.resource.data.serviceName.size() > 0
+        && request.resource.data.serviceName.size() <= 120
+        && request.resource.data.comment is string
+        && request.resource.data.comment.size() <= 500
+        && request.resource.data.createdAt == request.time
+        && exists(appointmentPath(reviewId))
+        && get(appointmentPath(reviewId)).data.uid == request.auth.uid
+        && get(appointmentPath(reviewId)).data.status == 'booked'
+        && request.resource.data.clientName == get(appointmentPath(reviewId)).data.clientName
+        && request.resource.data.serviceName == get(appointmentPath(reviewId)).data.serviceName
+        && request.resource.data.appointmentDate == get(appointmentPath(reviewId)).data.date
+        && request.resource.data.appointmentTime == get(appointmentPath(reviewId)).data.time;
+
+      allow update: if isAdmin()
+        && request.resource.data.published is bool
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'published', 'moderatedAt'
+        ])
+        && (!request.resource.data.keys().hasAny(['moderatedAt'])
+          || request.resource.data.moderatedAt == request.time);
+
+      allow delete: if isAdmin();
+    }
+
+    match /portfolio/{itemId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /clients/{clientId} {
+      allow read, write: if isAdmin();
+    }
+  }
+}

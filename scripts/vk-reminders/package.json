@@ -1,0 +1,17 @@
+{
+  "name": "angelnails-vk-reminders",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "VK reminder runner for AngelNails: GitHub Actions every 5 minutes, Firebase Spark stays free (no Blaze, no card).",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "firebase-admin": "^12.7.0"
+  }
+}
