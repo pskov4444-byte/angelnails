@@ -1,0 +1,33 @@
+name: Repo heartbeat
+
+# GitHub отключает расписания в публичных репозиториях после 60 дней без
+# активности. Этот ежемесячный коммит не даёт расписанию VK-напоминаний
+# молча остановиться.
+
+on:
+  schedule:
+    - cron: '23 3 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  heartbeat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update heartbeat file
+        run: |
+          mkdir -p .github
+          date -u +'%Y-%m-%dT%H:%M:%SZ' > .github/vk-heartbeat.txt
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add .github/vk-heartbeat.txt
+          if git diff --cached --quiet; then
+            echo "Heartbeat unchanged, nothing to commit"
+          else
+            git commit -m 'chore: vk reminders heartbeat'
+            git push
+          fi
