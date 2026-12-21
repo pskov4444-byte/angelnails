@@ -31,6 +31,14 @@ export function loadConfig(env = process.env) {
     windowMax: num(env.VK_WINDOW_MAX, 65),
     vkApiVersion: env.VK_API_VERSION || '5.199',
     verifyLimit: num(env.VK_VERIFY_LIMIT, 25),
+    confirmWindowMinutes: num(env.VK_CONFIRM_WINDOW_MIN, 10),
+    // Окно поиска переносов/отмен (минуты назад от запуска).
+    changeWindowMinutes: num(env.VK_CHANGE_WINDOW_MIN, 120),
+    // Приглашение к отзыву: через N часов после окончания процедуры
+    // и не ищем визиты старше lookback-окна.
+    reviewDelayHours: num(env.VK_REVIEW_DELAY_HOURS, 3),
+    reviewLookbackHours: num(env.VK_REVIEW_LOOKBACK_HOURS, 48),
+    siteUrl: env.VK_SITE_URL || 'https://angel-nails.web.app',
     dryRun: String(env.VK_DRY_RUN || '').toLowerCase() === 'true'
   };
 }

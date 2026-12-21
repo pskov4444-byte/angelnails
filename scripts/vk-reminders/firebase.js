@@ -46,6 +46,64 @@ export function createDb(serviceAccountJson) {
       return result;
     },
 
+    // Свежие записи за последние минуты (только индекс по createdAt,
+    // статусность фильтруем в коде — отдельный составной индекс не нужен).
+    async getRecentBookedAppointments(sinceMs) {
+      const snapshot = await db.collection('appointments')
+        .where('createdAt', '>=', admin.firestore.Timestamp.fromMillis(sinceMs))
+        .limit(100)
+        .get();
+      const result = [];
+      snapshot.forEach(doc => {
+        const data = { id: doc.id, ...doc.data() };
+        if (data.status === 'booked') result.push(data);
+      });
+      return result;
+    },
+
+    // Недавние отмены: cancelledAt ставят и клиентская, и мастерская отмена.
+    async getRecentCancelledAppointments(sinceMs) {
+      const snapshot = await db.collection('appointments')
+        .where('cancelledAt', '>=', admin.firestore.Timestamp.fromMillis(sinceMs))
+        .limit(100)
+        .get();
+      const result = [];
+      snapshot.forEach(doc => {
+        const data = { id: doc.id, ...doc.data() };
+        if (data.status === 'cancelled') result.push(data);
+      });
+      return result;
+    },
+
+    // Недавние переносы: movedAt ставят перенос у клиента и у мастера.
+    async getRecentMovedAppointments(sinceMs) {
+      const snapshot = await db.collection('appointments')
+        .where('movedAt', '>=', admin.firestore.Timestamp.fromMillis(sinceMs))
+        .limit(100)
+        .get();
+      const result = [];
+      snapshot.forEach(doc => {
+        const data = { id: doc.id, ...doc.data() };
+        if (data.status === 'booked') result.push(data);
+      });
+      return result;
+    },
+
+    // Записи booked за период по полю date (для приглашений к отзыву).
+    async getBookedAppointmentsBetween(fromDate, toDate) {
+      const snapshot = await db.collection('appointments')
+        .where('date', '>=', fromDate)
+        .where('date', '<=', toDate)
+        .limit(200)
+        .get();
+      const result = [];
+      snapshot.forEach(doc => {
+        const data = { id: doc.id, ...doc.data() };
+        if (data.status === 'booked') result.push(data);
+      });
+      return result;
+    },
+
     async getUser(uid) {
       const snapshot = await db.collection('users').doc(uid).get();
       return snapshot.exists ? { id: snapshot.id, ...snapshot.data() } : null;
@@ -65,6 +123,14 @@ export function createDb(serviceAccountJson) {
         if (pending.length >= limit) return;
       });
       return pending;
+    },
+
+    async markAppointmentConfirmation(appointmentId, patch) {
+      await db.collection('appointments').doc(appointmentId).update(toPatch(patch));
+    },
+
+    async updateAppointmentFields(appointmentId, patch) {
+      await db.collection('appointments').doc(appointmentId).update(toPatch(patch));
     },
 
     async markAppointmentReminder(appointmentId, patch) {
