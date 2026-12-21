@@ -1,0 +1,48 @@
+name: VK reminders (AngelNails)
+
+# Бесплатные напоминания в VK за час до записи:
+# GitHub Actions каждые 5 минут запускает scripts/vk-reminders/index.js.
+# Firebase остаётся на бесплатном Spark: ни Cloud Functions, ни Blaze, ни карты.
+# Секреты задаются в Settings -> Secrets and variables -> Actions:
+#   FIREBASE_SERVICE_ACCOUNT, VK_COMMUNITY_TOKEN, VK_GROUP_ID.
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Сухой прогон: ничего не отправлять и не помечать в Firestore'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vk-reminders
+  cancel-in-progress: false
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        working-directory: scripts/vk-reminders
+        run: npm ci --no-audit --no-fund
+
+      - name: Send VK reminders
+        working-directory: scripts/vk-reminders
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          VK_COMMUNITY_TOKEN: ${{ secrets.VK_COMMUNITY_TOKEN }}
+          VK_GROUP_ID: ${{ secrets.VK_GROUP_ID }}
+          VK_DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+        run: node index.js
