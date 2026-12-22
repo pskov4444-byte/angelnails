@@ -29,3 +29,33 @@ export function validate(kind,item){
  for(const m of item.text.matchAll(/\{([^{}]+)\}/g)) if(!keys.includes(m[1])) throw Error('Недоступная переменная '+m[0]);
  if(!layout(kind,{items:{[kind]:item}},{service:'Услуга',date:'1 мая',time:'12:00',price:1}).text.trim()) throw Error('Добавьте текст без адреса.');
 }
+/* AngelNails Club (v61): шаблоны бонусных уведомлений.
+   Тексты по умолчанию дублируют значения из приложения (loyaltySettings/main);
+   сохранённые мастером шаблоны в Firestore имеют приоритет. */
+export const loyaltyDefaults = {
+ accrual:'🌸 Здравствуйте, {name}! За визит {visit} начислено +{amount} бонусов AngelNails Club. Баланс: {balance} Б. Бонусы сгорят {expiryDate} — успейте воспользоваться!',
+ spend:'💗 Здравствуйте, {name}! По записи {visit} списано {amount} бонусов (скидка {discount} ₽). Остаток: {balance} Б.',
+ expiry:'⏰ Здравствуйте, {name}! {amount} бонусов AngelNails Club сгорят {expiryDate} (через {daysLeft} дн.). Успейте записаться на визит и потратить их со скидкой 💅',
+ gift:'🎁 Здравствуйте, {name}! Мастер дарит вам +{amount} бонусов AngelNails Club. Баланс: {balance} Б. Срок действия до {expiryDate}.',
+ return:'💗 Здравствуйте, {name}! Бонусы по возврату за визит {visit} возвращены: +{amount} Б. Баланс: {balance} Б.',
+ cardCreated:'🌸 Здравствуйте, {name}! Ваша карта AngelNails Club готова: {cardNumber}. Баллы начисляются после каждого визита — приятных процедур!'
+};
+export function loyaltyLayout(kind, settings = {}, data = {}) {
+ const raw = settings.templates?.[kind];
+ const tpl = cleanText(raw) || loyaltyDefaults[kind] || '';
+ const cardNum = String(data.cardNumber || '').replace(/\D/g, '');
+ const vars = {
+  name: data.name || '',
+  visit: data.visit || '',
+  amount: data.amount === undefined || data.amount === null ? '' : String(data.amount),
+  balance: data.balanceAfter === undefined || data.balanceAfter === null ? '' : String(data.balanceAfter),
+  discount: data.discountRub === undefined || data.discountRub === null ? '' : String(data.discountRub),
+  expiryDate: data.expiryDate || '',
+  daysLeft: data.daysLeft === undefined || data.daysLeft === null ? '' : String(data.daysLeft),
+  cardNumber: (cardNum.match(/.{1,4}/g) || []).join(' ')
+ };
+ return tpl.split('\n')
+  .filter(line => !Object.keys(vars).some(k => !vars[k] && line.includes('{'+k+'}')))
+  .map(line => line.replace(/\{([^{}]+)\}/g, (m, k) => vars[k] ?? m)).join('\n')
+  .replace(/\n{3,}/g, '\n\n').trim();
+}
