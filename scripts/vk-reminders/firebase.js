@@ -33,6 +33,7 @@ export function createDb(serviceAccountJson) {
   );
 
   return {
+    raw: db,
     // Записи booked на указанные даты (даты — строки YYYY-MM-DD в Europe/Moscow).
     async getAppointmentsOnDates(dates) {
       const result = [];

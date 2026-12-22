@@ -1,3 +1,4 @@
+import {layout} from '../../vk-layout.mjs';
 // Основная логика VK-напоминаний AngelNails.
 //
 // Запуск — GitHub Actions каждые 5 минут (без Firebase Blaze и Cloud Scheduler):
@@ -85,47 +86,9 @@ function firstNameOf(user, appointment) {
   return source.split(/\s+/)[0] || '';
 }
 
-export function composeReminderText(user, appointment) {
-  const name = firstNameOf(user, appointment);
-  const greeting = name ? `Здравствуйте, ${name}!` : 'Здравствуйте!';
-  const service = String(appointment?.serviceName || 'ваша процедура').trim() || 'ваша процедура';
-  return `${greeting} Напоминаем о вашем визите в AngelNails ${formatRuDate(appointment?.date)} в ${appointment?.time || ''} — ${service}. Будем вас ждать! Если планы изменились, пожалуйста, напишите нам заранее.`;
+function message(kind,user,a={},config={}) {
+  return layout(kind,config.design,{name:firstNameOf(user,a),service:a.serviceName,date:a.date?formatRuDate(a.date):'',time:a.time,price:a.price,site:config.siteUrl});
 }
-
-export function composeConfirmationText(user, appointment) {
-  const name = firstNameOf(user, appointment);
-  const greeting = name ? `Здравствуйте, ${name}!` : 'Здравствуйте!';
-  const service = String(appointment?.serviceName || 'ваша процедура').trim() || 'ваша процедура';
-  return `${greeting} Вы записаны в AngelNails: ${service}, ${formatRuDate(appointment?.date)} в ${appointment?.time || ''}. Напоминание о визите придёт за час до начала. Если планы изменились, пожалуйста, напишите нам заранее.`;
-}
-
-export function composeMoveText(user, appointment) {
-  const name = firstNameOf(user, appointment);
-  const greeting = name ? `Здравствуйте, ${name}!` : 'Здравствуйте!';
-  const service = String(appointment?.serviceName || 'ваша процедура').trim() || 'ваша процедура';
-  return `${greeting} Ваша запись в AngelNails перенесена: ${service}, ${formatRuDate(appointment?.date)} в ${appointment?.time || ''}. Напоминание о визите придёт за час до нового времени. Если новое время не подходит, напишите нам в сообщения сообщества.`;
-}
-
-export function composeCancellationText(user, appointment) {
-  const name = firstNameOf(user, appointment);
-  const greeting = name ? `Здравствуйте, ${name}!` : 'Здравствуйте!';
-  const service = String(appointment?.serviceName || 'ваша процедура').trim() || 'ваша процедура';
-  return `${greeting} К сожалению, ваша запись в AngelNails отменена: ${service}, ${formatRuDate(appointment?.date)} в ${appointment?.time || ''}. Если хотите записаться на другое время, сделайте это на сайте или напишите нам в сообщения сообщества.`;
-}
-
-export function composeReviewText(user, appointment, siteUrl) {
-  const name = firstNameOf(user, appointment);
-  const greeting = name ? `Здравствуйте, ${name}!` : 'Здравствуйте!';
-  const service = String(appointment?.serviceName || 'ваша процедура').trim() || 'ваша процедура';
-  return `${greeting} Надеемся, ваш визит в AngelNails (${service}, ${formatRuDate(appointment?.date)}) вас порадовал! Поделитесь впечатлением — ваш отзыв поможет студии и другим клиентам: ${siteUrl}`;
-}
-
-export function composeTestText(user) {
-  const name = firstNameOf(user, null);
-  const greeting = name ? `Здравствуйте, ${name}!` : 'Здравствуйте!';
-  return `${greeting} Вы подключили уведомления AngelNails ВКонтакте: за час до визита мы пришлём напоминание с датой, временем и услугой. Если это сообщение пришло неожиданно, откройте сайт AngelNails и отключите уведомления в своём профиле.`;
-}
-
 /* ---------- главный проход ---------- */
 
 const VERIFY_THROTTLE_MS = 60 * 60 * 1000; // тестовую проверку одного аккаунта — не чаще раза в час
@@ -144,6 +107,7 @@ export async function runReminders({ db, vk, config, now = new Date(), log = con
     skipped: 0,
     errors: 0
   };
+  const deliver = (id,m) => vk.sendMessage(id,m.text,m);
   const nowMs = now.getTime();
   const dates = zonedDateStrings(config.timeZone, nowMs);
   const appointments = await db.getAppointmentsOnDates(dates);
@@ -171,7 +135,7 @@ export async function runReminders({ db, vk, config, now = new Date(), log = con
 
     const result = config.dryRun
       ? { ok: true, messageId: null }
-      : await vk.sendMessage(user.vkId, composeReminderText(user, appointment));
+      : await deliver(user.vkId, message('reminder',user,appointment,config));
 
     if (result.ok) {
       summary.remindersSent += 1;
@@ -244,7 +208,7 @@ export async function runReminders({ db, vk, config, now = new Date(), log = con
 
     const result = config.dryRun
       ? { ok: true, messageId: null }
-      : await vk.sendMessage(user.vkId, composeConfirmationText(user, appointment));
+      : await deliver(user.vkId, message('confirmation',user,appointment,config));
 
     if (result.ok) {
       summary.confirmationsSent += 1;
@@ -308,7 +272,7 @@ export async function runReminders({ db, vk, config, now = new Date(), log = con
   const deliverNotice = async ({ appointment, user, text, counter, label, fields, successPatch, extraFailurePatch = {} }) => {
     const result = config.dryRun
       ? { ok: true, messageId: null }
-      : await vk.sendMessage(user.vkId, text);
+      : await deliver(user.vkId, text);
 
     if (result.ok) {
       summary[counter] += 1;
@@ -382,7 +346,7 @@ export async function runReminders({ db, vk, config, now = new Date(), log = con
     await deliverNotice({
       appointment,
       user,
-      text: composeCancellationText(user, appointment),
+      text: message('cancellation',user,appointment,config),
       counter: 'cancellationsSent',
       label: 'cancellation notice',
       fields: { status: 'vkCancelStatus', error: 'vkCancelError', checked: 'vkCancelCheckedAt' },
@@ -410,7 +374,7 @@ export async function runReminders({ db, vk, config, now = new Date(), log = con
     await deliverNotice({
       appointment,
       user,
-      text: composeMoveText(user, appointment),
+      text: message('move',user,appointment,config),
       counter: 'reschedulesSent',
       label: 'reschedule notice',
       fields: { status: 'vkMoveStatus', error: 'vkMoveError', checked: 'vkMoveCheckedAt' },
@@ -456,7 +420,7 @@ export async function runReminders({ db, vk, config, now = new Date(), log = con
     await deliverNotice({
       appointment,
       user,
-      text: composeReviewText(user, appointment, config.siteUrl),
+      text: message('review',user,appointment,config),
       counter: 'reviewInvitesSent',
       label: 'review invite',
       fields: { status: 'vkReviewStatus', error: 'vkReviewError', checked: 'vkReviewCheckedAt' },
@@ -482,7 +446,7 @@ export async function runReminders({ db, vk, config, now = new Date(), log = con
 
     const result = config.dryRun
       ? { ok: true, messageId: null }
-      : await vk.sendMessage(user.vkId, composeTestText(user));
+      : await deliver(user.vkId, message('test',user,{},config));
 
     if (result.ok) {
       summary.testsSent += 1;
@@ -518,3 +482,15 @@ export async function runReminders({ db, vk, config, now = new Date(), log = con
 
   return summary;
 }
+
+export function composeReminderText(user,a,siteUrl){return message('reminder',user,a,{siteUrl}).text;}
+
+export function composeTestText(user,a,siteUrl){return message('test',user,a,{siteUrl}).text;}
+
+export function composeConfirmationText(user,a,siteUrl){return message('confirmation',user,a,{siteUrl}).text;}
+
+export function composeCancellationText(user,a,siteUrl){return message('cancellation',user,a,{siteUrl}).text;}
+
+export function composeMoveText(user,a,siteUrl){return message('move',user,a,{siteUrl}).text;}
+
+export function composeReviewText(user,a,siteUrl){return message('review',user,a,{siteUrl}).text;}

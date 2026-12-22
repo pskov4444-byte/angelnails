@@ -1,3 +1,4 @@
+import {runMail} from './mailing.js';
 // Точка входа раннера VK-напоминаний AngelNails (GitHub Actions).
 // Секреты берутся только из окружения; в лог попадает лишь сводка без токенов.
 
@@ -10,7 +11,9 @@ try {
   const config = loadConfig(process.env);
   const db = createDb(config.firebaseServiceAccount);
   const vk = createVkClient({ token: config.vkToken, apiVersion: config.vkApiVersion });
+  config.design = (await db.raw.doc('vkSettings/main').get()).data() || {};
   const summary = await runReminders({ db, vk, config });
+  await runMail(db.raw,vk,config,process.env.VK_TEST_USER_ID);
   console.log(JSON.stringify({ ok: true, dryRun: config.dryRun, timeZone: config.timeZone, ...summary }));
 } catch (error) {
   console.error(JSON.stringify({ ok: false, error: String(error?.message || error).slice(0, 300) }));

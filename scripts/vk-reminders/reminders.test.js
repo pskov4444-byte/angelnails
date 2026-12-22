@@ -21,13 +21,18 @@ function makeConfig(overrides = {}) {
     timeZone: TZ,
     windowMin: 55,
     windowMax: 65,
+    confirmWindowMinutes: 10,
+    changeWindowMinutes: 120,
+    reviewDelayHours: 3,
+    reviewLookbackHours: 48,
+    siteUrl: 'https://angel-nails.test',
     verifyLimit: 25,
     dryRun: false,
     ...overrides
   };
 }
 
-function makeFakeDb({ appointments = [], users = {} } = {}) {
+function makeFakeDb({ appointments = [], users = {}, moved = [], cancelled = [], past = [] } = {}) {
   const calls = { marked: [], userUpdates: [] };
   return {
     calls,
@@ -37,6 +42,12 @@ function makeFakeDb({ appointments = [], users = {} } = {}) {
       return Object.values(users).filter(user => user.vkId && !user.vkVerifiedAt);
     },
     async markAppointmentReminder(id, patch) { calls.marked.push({ id, patch }); },
+    async getRecentBookedAppointments() { return appointments; },
+    async markAppointmentConfirmation(id, patch) { calls.marked.push({ id, patch }); },
+    async getRecentMovedAppointments() { return moved; },
+    async getRecentCancelledAppointments() { return cancelled; },
+    async getBookedAppointmentsBetween() { return past; },
+    async updateAppointmentFields(id, patch) { calls.marked.push({ id, patch }); },
     async updateUserVk(uid, patch) {
       calls.userUpdates.push({ uid, patch });
       if (users[uid]) Object.assign(users[uid], patch);
@@ -202,4 +213,185 @@ test('текст напоминания персонализирован', () =>
   );
   assert.match(text, /Здравствуйте, Мария!/);
   assert.match(text, /21 декабря в 18:00/);
+});
+
+test('свежая запись получает подтверждение «Вы записаны»', async () => {
+  const users = { u1: { id: 'u1', uid: 'u1', vkId: 123, vkMessagesAllowed: true, vkVerifiedAt: NOW } };
+  const appointments = [{
+    id: 'a1', uid: 'u1', date: '2026-12-22', time: '12:00', status: 'booked',
+    serviceName: 'Маникюр без покрытия', clientName: 'Анна Соколова',
+    createdAt: new Date(NOW.getTime() - 2 * 60000)
+  }];
+  const db = makeFakeDb({ appointments, users });
+  const vk = makeFakeVk();
+  const summary = await runReminders({ db, vk, config: makeConfig(), now: NOW, log: () => {} });
+
+  assert.equal(summary.confirmationsSent, 1);
+  assert.equal(summary.remindersSent, 0);
+  assert.match(vk.sent[0].text, /Вы записаны в AngelNails/);
+  assert.match(vk.sent[0].text, /Маникюр без покрытия/);
+  assert.match(vk.sent[0].text, /22 декабря в 12:00/);
+  const mark = db.calls.marked.find(m => m.patch.vkConfirmStatus);
+  assert.equal(mark.patch.vkConfirmStatus, 'sent');
+  assert.ok(mark.patch.vkConfirmSentAt instanceof Date);
+});
+
+test('подтверждение не дублируется и не уходит по старым записям', async () => {
+  const users = { u1: { id: 'u1', uid: 'u1', vkId: 123, vkMessagesAllowed: true, vkVerifiedAt: NOW } };
+  const appointments = [
+    {
+      id: 'done', uid: 'u1', date: '2026-12-22', time: '12:00', status: 'booked',
+      serviceName: 'X', createdAt: new Date(NOW.getTime() - 3 * 60000), vkConfirmSentAt: NOW
+    },
+    {
+      id: 'old', uid: 'u1', date: '2026-12-22', time: '13:00', status: 'booked',
+      serviceName: 'X', createdAt: new Date(NOW.getTime() - 60 * 60000)
+    }
+  ];
+  const db = makeFakeDb({ appointments, users });
+  const vk = makeFakeVk();
+  const summary = await runReminders({ db, vk, config: makeConfig(), now: NOW, log: () => {} });
+
+  assert.equal(summary.confirmationsSent, 0);
+  assert.equal(vk.sent.length, 0);
+});
+
+test('подтверждение при 901 помечается no-permission', async () => {
+  const users = { u1: { id: 'u1', uid: 'u1', vkId: 123, vkMessagesAllowed: true, vkVerifiedAt: NOW } };
+  const appointments = [{
+    id: 'a1', uid: 'u1', date: '2026-12-22', time: '12:00', status: 'booked',
+    serviceName: 'Маникюр', createdAt: new Date(NOW.getTime() - 60000)
+  }];
+  const db = makeFakeDb({ appointments, users });
+  const vk = makeFakeVk(() => ({ ok: false, errorCode: 901, errorMsg: 'disabled' }));
+  const summary = await runReminders({ db, vk, config: makeConfig(), now: NOW, log: () => {} });
+
+  assert.equal(summary.confirmationsSent, 0);
+  assert.equal(summary.noPermission, 1);
+  const mark = db.calls.marked.find(m => m.patch.vkConfirmStatus);
+  assert.equal(mark.patch.vkConfirmStatus, 'no-permission');
+});
+
+test('перенос записи присылает уведомление с новым временем', async () => {
+  const users = { u1: { id: 'u1', uid: 'u1', vkId: 123, vkMessagesAllowed: true, vkVerifiedAt: NOW } };
+  const movedMs = NOW.getTime() - 2 * 60000;
+  const appointmentsMoved = [{
+    id: 'm1', uid: 'u1', date: '2026-12-22', time: '12:00', status: 'booked',
+    serviceName: 'Маникюр без покрытия', clientName: 'Анна Соколова',
+    movedAt: new Date(movedMs)
+  }];
+  const db = makeFakeDb({ users, moved: appointmentsMoved });
+  const vk = makeFakeVk();
+  const summary = await runReminders({ db, vk, config: makeConfig(), now: NOW, log: () => {} });
+
+  assert.equal(summary.reschedulesSent, 1);
+  assert.equal(vk.sent.length, 1);
+  assert.match(vk.sent[0].text, /перенесена/);
+  assert.match(vk.sent[0].text, /Маникюр без покрытия/);
+  assert.match(vk.sent[0].text, /22 декабря в 12:00/);
+  const mark = db.calls.marked.find(m => m.patch.vkMoveStatus);
+  assert.equal(mark.patch.vkMoveStatus, 'sent');
+  assert.equal(mark.patch.vkMoveFor, movedMs);
+  assert.ok(mark.patch.vkMoveSentAt instanceof Date);
+});
+
+test('уже уведомлённый и старый переносы не дублируются', async () => {
+  const users = { u1: { id: 'u1', uid: 'u1', vkId: 123, vkMessagesAllowed: true, vkVerifiedAt: NOW } };
+  const appointmentsMoved = [
+    {
+      id: 'done', uid: 'u1', date: '2026-12-22', time: '12:00', status: 'booked',
+      serviceName: 'X', movedAt: new Date(NOW.getTime() - 2 * 60000),
+      vkMoveFor: NOW.getTime() - 2 * 60000, vkMoveSentAt: NOW
+    },
+    {
+      id: 'old', uid: 'u1', date: '2026-12-22', time: '13:00', status: 'booked',
+      serviceName: 'X', movedAt: new Date(NOW.getTime() - 5 * 60 * 60000)
+    }
+  ];
+  const db = makeFakeDb({ users, moved: appointmentsMoved });
+  const vk = makeFakeVk();
+  const summary = await runReminders({ db, vk, config: makeConfig(), now: NOW, log: () => {} });
+
+  assert.equal(summary.reschedulesSent, 0);
+  assert.equal(vk.sent.length, 0);
+});
+
+test('отмена записи присылает уведомление об отмене, а не о переносе', async () => {
+  const users = { u1: { id: 'u1', uid: 'u1', vkId: 123, vkMessagesAllowed: true, vkVerifiedAt: NOW } };
+  const appointment = {
+    id: 'c1', uid: 'u1', date: '2026-12-22', time: '12:00', status: 'cancelled',
+    serviceName: 'Маникюр без покрытия', clientName: 'Анна Соколова',
+    cancelledAt: new Date(NOW.getTime() - 60000),
+    movedAt: new Date(NOW.getTime() - 120000)
+  };
+  const db = makeFakeDb({ users, moved: [appointment], cancelled: [appointment] });
+  const vk = makeFakeVk();
+  const summary = await runReminders({ db, vk, config: makeConfig(), now: NOW, log: () => {} });
+
+  assert.equal(summary.cancellationsSent, 1);
+  assert.equal(summary.reschedulesSent, 0);
+  assert.equal(vk.sent.length, 1);
+  assert.match(vk.sent[0].text, /отменена/);
+  assert.match(vk.sent[0].text, /22 декабря в 12:00/);
+  const mark = db.calls.marked.find(m => m.patch.vkCancelStatus);
+  assert.equal(mark.patch.vkCancelStatus, 'sent');
+  assert.ok(mark.patch.vkCancelSentAt instanceof Date);
+});
+
+test('отмена при 901 помечается no-permission', async () => {
+  const users = { u1: { id: 'u1', uid: 'u1', vkId: 123, vkMessagesAllowed: true, vkVerifiedAt: NOW } };
+  const appointment = {
+    id: 'c1', uid: 'u1', date: '2026-12-22', time: '12:00', status: 'cancelled',
+    serviceName: 'Маникюр', cancelledAt: new Date(NOW.getTime() - 60000)
+  };
+  const db = makeFakeDb({ users, cancelled: [appointment] });
+  const vk = makeFakeVk(() => ({ ok: false, errorCode: 901, errorMsg: 'disabled' }));
+  const summary = await runReminders({ db, vk, config: makeConfig(), now: NOW, log: () => {} });
+
+  assert.equal(summary.cancellationsSent, 0);
+  assert.equal(summary.noPermission, 1);
+  const mark = db.calls.marked.find(m => m.patch.vkCancelStatus);
+  assert.equal(mark.patch.vkCancelStatus, 'no-permission');
+});
+
+test('после визита приходит приглашение оставить отзыв со ссылкой', async () => {
+  const users = { u1: { id: 'u1', uid: 'u1', vkId: 123, vkMessagesAllowed: true, vkVerifiedAt: NOW } };
+  // NOW = 17:00 МСК; визит сегодня 10:00, длительность 60 мин -> конец в 11:00, +3 ч = 14:00 <= 17:00.
+  const pastAppointments = [{
+    id: 'p1', uid: 'u1', date: '2026-12-21', time: '10:00', minutes: 60,
+    status: 'booked', serviceName: 'Маникюр с покрытием', clientName: 'Анна Соколова'
+  }];
+  const db = makeFakeDb({ users, past: pastAppointments });
+  const vk = makeFakeVk();
+  const summary = await runReminders({ db, vk, config: makeConfig(), now: NOW, log: () => {} });
+
+  assert.equal(summary.reviewInvitesSent, 1);
+  assert.equal(vk.sent.length, 1);
+  assert.match(vk.sent[0].text, /Поделитесь впечатлением/);
+  assert.match(vk.sent[0].text, /21 декабря/);
+  assert.ok(!vk.sent[0].text.includes('https://angel-nails.test'));
+  const mark = db.calls.marked.find(m => m.patch.vkReviewStatus);
+  assert.equal(mark.patch.vkReviewStatus, 'sent');
+  assert.ok(mark.patch.vkReviewSentAt instanceof Date);
+});
+
+test('приглашение к отзыву не уходит сразу после процедуры и не дублируется', async () => {
+  const users = { u1: { id: 'u1', uid: 'u1', vkId: 123, vkMessagesAllowed: true, vkVerifiedAt: NOW } };
+  const pastAppointments = [
+    {
+      // Визит сегодня 15:00 (60 мин) -> конец 16:00, +3 ч = 19:00 > 17:00: ещё рано.
+      id: 'recent', uid: 'u1', date: '2026-12-21', time: '15:00', minutes: 60,
+      status: 'booked', serviceName: 'X'
+    },
+    {
+      id: 'done', uid: 'u1', date: '2026-12-21', time: '10:00', minutes: 60,
+      status: 'booked', serviceName: 'X', vkReviewSentAt: NOW
+    }
+  ];
+  const db = makeFakeDb({ users, past: pastAppointments });
+  const vk = makeFakeVk();
+  const summary = await runReminders({ db, vk, config: makeConfig(), now: NOW, log: () => {} });
+
+  assert.equal(summary.reviewInvitesSent, 0);
+  assert.equal(vk.sent.length, 0);
 });

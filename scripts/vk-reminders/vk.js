@@ -18,15 +18,16 @@ export function classifyVkError(errorCode) {
 export function createVkClient({ token, apiVersion = '5.199', fetchImpl = fetch, retries = 1 } = {}) {
   if (!token) throw new Error('VK_COMMUNITY_TOKEN не задан.');
 
-  async function sendOnce(userId, text) {
+  async function sendOnce(userId, text, options) {
     const params = new URLSearchParams({
       user_id: String(userId),
       message: text,
-      random_id: String(randomInt(1, 2 ** 31)),
+      random_id: String(options.randomId),
       access_token: token,
       v: apiVersion
     });
-    const response = await fetchImpl(`https://api.vk.com/method/messages.send?${params.toString()}`);
+    if(options.attachment) params.set('attachment',options.attachment);
+    const response = await fetchImpl('https://api.vk.com/method/messages.send',{method:'POST',body:params,signal:AbortSignal.timeout(15000)});
     const data = await response.json().catch(() => ({}));
     if (!data.error && data.response !== undefined) {
       return { ok: true, messageId: Number(data.response) || null };
@@ -39,11 +40,12 @@ export function createVkClient({ token, apiVersion = '5.199', fetchImpl = fetch,
   }
 
   return {
-    async sendMessage(userId, text) {
-      let result = await sendOnce(userId, text);
+    async sendMessage(userId, text, extras={}) {
+      const options={randomId:randomInt(1,2 ** 31),...extras};
+      let result = await sendOnce(userId, text, options);
       for (let attempt = 0; attempt < retries && !result.ok && RETRYABLE_CODES.has(result.errorCode); attempt += 1) {
         await sleep(1200 * (attempt + 1));
-        result = await sendOnce(userId, text);
+        result = await sendOnce(userId, text, options);
       }
       return result;
     }
