@@ -6,6 +6,7 @@
 // выводится из ID документа.
 
 import { loyaltyLayout } from '../../vk-layout.mjs';
+import { sendPushToUser, pushTitleForKind } from './push.js';
 
 // Дефолты совпадают с приложением (CLUB_DEFAULTS): если документ настроек
 // ещё не сохранён мастером или в нём нет отдельного тумблера, уведомления
@@ -34,7 +35,7 @@ async function resolveExpiryDate(rawDb, outbox) {
 }
 
 export async function runLoyalty(db, vk, config) {
-  const summary = { loyaltySent: 0, loyaltyFailed: 0, loyaltySkipped: 0 };
+  const summary = { loyaltySent: 0, loyaltyFailed: 0, loyaltySkipped: 0, pushSent: 0, pushErrors: 0 };
   const rawDb = db.raw || db;
   let settings = {};
   try {
@@ -67,7 +68,9 @@ export async function runLoyalty(db, vk, config) {
       const user = userSnap.exists ? userSnap.data() : null;
       const vkId = Number(user?.vkId || 0);
       const allowed = user?.vkMessagesAllowed === true && user?.vkNotificationsEnabled !== false;
-      if (!vkId || !allowed || !user) {
+      const hasVk = !!vkId && allowed;
+      const hasPush = !!user?.fcmToken && user?.pushEnabled !== false;
+      if (!user || (!hasVk && !hasPush)) {
         await ref.update({ status: 'skipped', reason: 'no-vk', attempts, updatedAt: new Date() });
         summary.loyaltySkipped += 1;
         continue;
@@ -89,8 +92,22 @@ export async function runLoyalty(db, vk, config) {
         continue;
       }
       if (config.dryRun) { summary.loyaltySkipped += 1; continue; }
-      const res = await vk.sendMessage(vkId, text, { randomId: hashId(docSnap.id) });
-      if (res.ok) {
+      // Push дублирует VK; клиенту только с пушем VK пропускаем,
+      // а статус sent ставим по успешной доставке пуша.
+      let pushOk = false;
+      if (hasPush) {
+        const pushResult = await sendPushToUser(db, { ...user, id: o.clientUid }, {
+          kind: o.kind, title: pushTitleForKind(o.kind), body: text,
+          url: config.siteUrl, id: docSnap.id, uid: o.clientUid
+        });
+        pushOk = !!pushResult.ok;
+        if (pushOk) summary.pushSent += 1;
+        else if (!pushResult.skipped) summary.pushErrors += 1;
+      }
+      const res = hasVk
+        ? await vk.sendMessage(vkId, text, { randomId: hashId(docSnap.id) })
+        : { ok: pushOk, messageId: null, errorCode: pushOk ? null : 'push-only-failed', errorMsg: 'push failed' };
+      if (res.ok || pushOk) {
         await ref.update({ status: 'sent', sentAt: new Date(), messageId: res.messageId ?? null, attempts, updatedAt: new Date() });
         summary.loyaltySent += 1;
       } else {

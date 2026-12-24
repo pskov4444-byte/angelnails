@@ -15,6 +15,7 @@ import {layout} from '../../vk-layout.mjs';
 // поэтому логика тестируется без сети: scripts/vk-reminders/reminders.test.js
 
 import { classifyVkError } from './vk.js';
+import { sendPushToUser, pushTitleForKind } from './push.js';
 
 const MONTHS_GENITIVE_RU = [
   'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
@@ -105,9 +106,26 @@ export async function runReminders({ db, vk, config, now = new Date(), log = con
     verified: 0,
     noPermission: 0,
     skipped: 0,
-    errors: 0
+    errors: 0,
+    pushSent: 0,
+    pushErrors: 0
   };
   const deliver = (id,m) => vk.sendMessage(id,m.text,m);
+  // Настоящий push на телефон (FCM): дублирует VK и работает без VK,
+  // если клиент включил уведомления в приложении (fcmToken в профиле).
+  const push = async (user, kind, text, url, id) => {
+    if (!user?.fcmToken || user.pushEnabled === false) return null;
+    if (config.dryRun) return { ok: true, dryRun: true };
+    const result = await sendPushToUser(db, user, {
+      kind, title: pushTitleForKind(kind), body: text,
+      url: url || config.siteUrl, id: id || '', uid: user.id || user.uid
+    });
+    if (result.ok) summary.pushSent += 1;
+    else if (!result.skipped) summary.pushErrors += 1;
+    return result;
+  };
+  const hasChannel = user => (user?.vkId && user.vkNotificationsEnabled !== false)
+    || (user?.fcmToken && user.pushEnabled !== false);
   const nowMs = now.getTime();
   const dates = zonedDateStrings(config.timeZone, nowMs);
   const appointments = await db.getAppointmentsOnDates(dates);
@@ -131,14 +149,17 @@ export async function runReminders({ db, vk, config, now = new Date(), log = con
     if (diffMinutes < config.windowMin || diffMinutes > config.windowMax) { summary.skipped += 1; continue; }
 
     const user = await loadUser(uid);
-    if (!user?.vkId || user.vkNotificationsEnabled === false) { summary.skipped += 1; continue; }
+    if (!hasChannel(user)) { summary.skipped += 1; continue; }
 
-    const result = config.dryRun
+    const reminderMsg = message('reminder',user,appointment,config);
+    const hasVkReminder = !!user.vkId && user.vkNotificationsEnabled !== false;
+    const result = (config.dryRun || !hasVkReminder)
       ? { ok: true, messageId: null }
-      : await deliver(user.vkId, message('reminder',user,appointment,config));
+      : await deliver(user.vkId, reminderMsg);
 
     if (result.ok) {
       summary.remindersSent += 1;
+      await push(user, 'reminder', reminderMsg.text, config.siteUrl, appointment.id);
       log(`[vk-reminders] reminder sent: appointment=${appointment.id} vk=${user.vkId}`);
       if (!config.dryRun) {
         await db.markAppointmentReminder(appointment.id, {
@@ -204,14 +225,17 @@ export async function runReminders({ db, vk, config, now = new Date(), log = con
     const uid = String(appointment.uid || appointment.clientUid || '').trim();
     if (!uid) continue;
     const user = await loadUser(uid);
-    if (!user?.vkId || user.vkNotificationsEnabled === false) continue;
+    if (!hasChannel(user)) continue;
 
-    const result = config.dryRun
+    const confirmMsg = message('confirmation',user,appointment,config);
+    const hasVkConfirm = !!user.vkId && user.vkNotificationsEnabled !== false;
+    const result = (config.dryRun || !hasVkConfirm)
       ? { ok: true, messageId: null }
-      : await deliver(user.vkId, message('confirmation',user,appointment,config));
+      : await deliver(user.vkId, confirmMsg);
 
     if (result.ok) {
       summary.confirmationsSent += 1;
+      await push(user, 'confirmation', confirmMsg.text, config.siteUrl, appointment.id);
       log(`[vk-reminders] booking confirmation sent: appointment=${appointment.id} vk=${user.vkId}`);
       if (!config.dryRun) {
         await db.markAppointmentConfirmation(appointment.id, {
@@ -269,13 +293,15 @@ export async function runReminders({ db, vk, config, now = new Date(), log = con
   // разрешение; временные ошибки (6/9/10) запись не помечают — повторит след.
   // запуск в пределах окна. extraFailurePatch — доп. поля при ошибке
   // (для переноса запоминаем movedAt, о котором уже пытались уведомить).
-  const deliverNotice = async ({ appointment, user, text, counter, label, fields, successPatch, extraFailurePatch = {} }) => {
-    const result = config.dryRun
+  const deliverNotice = async ({ appointment, user, text, counter, label, fields, successPatch, extraFailurePatch = {}, pushKind }) => {
+    const hasVkNotice = !!user.vkId && user.vkNotificationsEnabled !== false;
+    const result = (config.dryRun || !hasVkNotice)
       ? { ok: true, messageId: null }
       : await deliver(user.vkId, text);
 
     if (result.ok) {
       summary[counter] += 1;
+      if (pushKind) await push(user, pushKind, typeof text === 'string' ? text : text?.text, config.siteUrl, appointment.id);
       log(`[vk-reminders] ${label} sent: appointment=${appointment.id} vk=${user.vkId}`);
       if (!config.dryRun) {
         await db.updateAppointmentFields(appointment.id, successPatch(result));
@@ -342,12 +368,13 @@ export async function runReminders({ db, vk, config, now = new Date(), log = con
     const uid = String(appointment.uid || appointment.clientUid || '').trim();
     if (!uid) continue;
     const user = await loadUser(uid);
-    if (!user?.vkId || user.vkNotificationsEnabled === false) continue;
+    if (!hasChannel(user)) continue;
     await deliverNotice({
       appointment,
       user,
       text: message('cancellation',user,appointment,config),
       counter: 'cancellationsSent',
+      pushKind: 'cancellation',
       label: 'cancellation notice',
       fields: { status: 'vkCancelStatus', error: 'vkCancelError', checked: 'vkCancelCheckedAt' },
       successPatch: result => ({
@@ -370,12 +397,13 @@ export async function runReminders({ db, vk, config, now = new Date(), log = con
     const uid = String(appointment.uid || appointment.clientUid || '').trim();
     if (!uid) continue;
     const user = await loadUser(uid);
-    if (!user?.vkId || user.vkNotificationsEnabled === false) continue;
+    if (!hasChannel(user)) continue;
     await deliverNotice({
       appointment,
       user,
       text: message('move',user,appointment,config),
       counter: 'reschedulesSent',
+      pushKind: 'move',
       label: 'reschedule notice',
       fields: { status: 'vkMoveStatus', error: 'vkMoveError', checked: 'vkMoveCheckedAt' },
       extraFailurePatch: { vkMoveFor: movedMs },
@@ -406,7 +434,7 @@ export async function runReminders({ db, vk, config, now = new Date(), log = con
     const durationMin = Number(appointment.minutes) > 0 ? Number(appointment.minutes) : 120;
     if (nowMs < startMs + durationMin * 60000 + reviewDelayMs) continue;
     const user = await loadUser(uid);
-    if (!user?.vkId || user.vkNotificationsEnabled === false) continue;
+    if (!hasChannel(user)) continue;
     if (reviewUsersNotified.has(uid)) {
       if (!config.dryRun) {
         await db.updateAppointmentFields(appointment.id, {
@@ -422,6 +450,7 @@ export async function runReminders({ db, vk, config, now = new Date(), log = con
       user,
       text: message('review',user,appointment,config),
       counter: 'reviewInvitesSent',
+      pushKind: 'review',
       label: 'review invite',
       fields: { status: 'vkReviewStatus', error: 'vkReviewError', checked: 'vkReviewCheckedAt' },
       successPatch: result => ({
