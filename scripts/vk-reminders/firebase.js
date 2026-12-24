@@ -140,6 +140,18 @@ export function createDb(serviceAccountJson) {
 
     async updateUserVk(uid, patch) {
       await db.collection('users').doc(uid).update(toPatch(patch));
+    },
+
+    // Служебное состояние раннера (например, время последней проверки VK).
+    // Один документ runnerState/main вместо повторных полных сканирований.
+    async getRunnerState(field) {
+      const snapshot = await db.collection('runnerState').doc('main').get();
+      return snapshot.exists ? (snapshot.data()?.[field] ?? null) : null;
+    },
+
+    async setRunnerState(field, value) {
+      const ts = value instanceof Date ? admin.firestore.Timestamp.fromDate(value) : value;
+      await db.collection('runnerState').doc('main').set({ [field]: ts }, { merge: true });
     }
   };
 }
