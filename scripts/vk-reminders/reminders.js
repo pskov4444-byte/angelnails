@@ -463,49 +463,69 @@ export async function runReminders({ db, vk, config, now = new Date(), log = con
 
   // Проверка свежеподключённых аккаунтов: реальное разрешение на сообщения
   // подтверждает только успешная тестовая отправка от имени сообщества.
-  const pending = await db.getUsersPendingVkVerification(config.verifyLimit);
-  for (const candidate of pending) {
-    const uid = candidate.uid || candidate.id;
-    const user = userCache.get(uid) || candidate;
-    if (!user?.vkId) continue;
-    if (user.vkVerifiedAt) continue;
-    if (user.vkNotificationsEnabled === false) continue;
-    const checkedMs = toMs(user.vkPermissionCheckedAt);
-    if (checkedMs && nowMs - checkedMs < VERIFY_THROTTLE_MS) continue;
+  // ВАЖНО (экономия чтений Firestore): полный список пользователей с VK
+  // читается НЕ на каждом запуске, а не чаще раза в час, — время последнего
+  // полного прохода лежит в runnerState/main (verifySweepAt). Потеря нулевая:
+  // одному пользователю тест и так шлётся не чаще раза в час (VERIFY_THROTTLE_MS),
+  // а успешная отправка обычного напоминания/подтверждения тоже ставит отметку
+  // vkVerifiedAt, поэтому задержка проверки до часа на уведомления не влияет.
+  let shouldSweep = true;
+  const hasRunnerState = typeof db.getRunnerState === 'function' && typeof db.setRunnerState === 'function';
+  if (hasRunnerState && !config.dryRun) {
+    try {
+      const lastSweepMs = toMs(await db.getRunnerState('verifySweepAt'));
+      shouldSweep = !lastSweepMs || nowMs - lastSweepMs >= VERIFY_THROTTLE_MS;
+    } catch { shouldSweep = true; }
+  }
+  if (shouldSweep) {
+    const pending = await db.getUsersPendingVkVerification(config.verifyLimit);
+    for (const candidate of pending) {
+      const uid = candidate.uid || candidate.id;
+      const user = userCache.get(uid) || candidate;
+      if (!user?.vkId) continue;
+      if (user.vkVerifiedAt) continue;
+      if (user.vkNotificationsEnabled === false) continue;
+      const checkedMs = toMs(user.vkPermissionCheckedAt);
+      if (checkedMs && nowMs - checkedMs < VERIFY_THROTTLE_MS) continue;
 
-    const result = config.dryRun
-      ? { ok: true, messageId: null }
-      : await deliver(user.vkId, message('test',user,{},config));
+      const result = config.dryRun
+        ? { ok: true, messageId: null }
+        : await deliver(user.vkId, message('test',user,{},config));
 
-    if (result.ok) {
-      summary.testsSent += 1;
-      log(`[vk-reminders] permission verified: user=${uid} vk=${user.vkId}`);
-      if (!config.dryRun) {
-        await db.updateUserVk(user.id, {
-          vkMessagesAllowed: true,
-          vkVerifiedAt: now,
-          vkPermissionCheckedAt: now
-        });
-        userCache.set(uid, { ...user, vkMessagesAllowed: true, vkVerifiedAt: now });
-        summary.verified += 1;
+      if (result.ok) {
+        summary.testsSent += 1;
+        log(`[vk-reminders] permission verified: user=${uid} vk=${user.vkId}`);
+        if (!config.dryRun) {
+          await db.updateUserVk(user.id, {
+            vkMessagesAllowed: true,
+            vkVerifiedAt: now,
+            vkPermissionCheckedAt: now
+          });
+          userCache.set(uid, { ...user, vkMessagesAllowed: true, vkVerifiedAt: now });
+          summary.verified += 1;
+        }
+        continue;
       }
-      continue;
+
+      const kind = classifyVkError(result.errorCode);
+      if (kind === 'no-permission') {
+        summary.noPermission += 1;
+        log(`[vk-reminders] permission not granted yet: user=${uid} vk=${user.vkId} code=${result.errorCode}`);
+        if (!config.dryRun) {
+          await db.updateUserVk(user.id, {
+            vkMessagesAllowed: false,
+            vkPermissionCheckedAt: now,
+            vkLastError: result.errorCode
+          });
+        }
+      } else {
+        summary.errors += 1;
+        log(`[vk-reminders] verify failed: user=${uid} code=${result.errorCode}`);
+      }
     }
 
-    const kind = classifyVkError(result.errorCode);
-    if (kind === 'no-permission') {
-      summary.noPermission += 1;
-      log(`[vk-reminders] permission not granted yet: user=${uid} vk=${user.vkId} code=${result.errorCode}`);
-      if (!config.dryRun) {
-        await db.updateUserVk(user.id, {
-          vkMessagesAllowed: false,
-          vkPermissionCheckedAt: now,
-          vkLastError: result.errorCode
-        });
-      }
-    } else {
-      summary.errors += 1;
-      log(`[vk-reminders] verify failed: user=${uid} code=${result.errorCode}`);
+    if (hasRunnerState && !config.dryRun) {
+      try { await db.setRunnerState('verifySweepAt', now); } catch { /* проход уже выполнен в этом запуске */ }
     }
   }
 
