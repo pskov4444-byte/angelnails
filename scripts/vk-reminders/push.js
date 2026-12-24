@@ -57,14 +57,9 @@ export async function sendPushToUser(db, user, payload = {}, sendFn = null) {
     await send({
       token,
       data,
-      android: {
-        priority: 'high',
-        notification: {
-          channelId: 'angel_nails',
-          icon: 'ic_stat_angel',
-          color: '#B62D73'
-        }
-      }
+      // Только data-only: блок android.notification превращает сообщение
+      // в системное уведомление без текста и обходит AngelMessagingService.
+      android: { priority: 'high' }
     });
     return { ok: true };
   } catch (error) {
