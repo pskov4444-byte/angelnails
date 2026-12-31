@@ -29,4 +29,30 @@ export function checkAd(a){
  if(!photoOK(a.photo))throw Error('Проверьте ID фото ВК.');
  if(/https?:\/\/|www\./i.test(a.text)) throw Error('Уберите ссылку из текста.');
  if(/[{}]/.test(a.text.replaceAll('{имя}','')))throw Error('Для подстановки используйте {имя}.');
+ const gift=bonusGift(a);
+ if(gift&&adMessage(a.text,'И'.repeat(50),gift.amount).length>3900)throw Error('Сократите текст — с припиской о бонусах он слишком длинный.');
+}
+
+/* --- Подарочные бонусы к рассылке (v78) --- */
+export function bonusGift(a){
+ if(!a?.bonusEnabled)return null;
+ const amount=Math.floor(Number(a.bonusAmount||0));
+ if(!Number.isSafeInteger(amount)||amount<1||amount>1000)throw Error('Укажите количество бонусов: целое число от 1 до 1000.');
+ return {amount};
+}
+export function giftLine(amount){
+ return `\n\n🎁 Вам начислено +${amount} бонусов AngelNails Club! Баланс можно посмотреть в приложении.`;
+}
+export function adMessage(text,name,bonusAmount=0){
+ const base=formatAd(text,name);
+ if(!bonusAmount)return base;
+ const cut='\n\nЧтобы отписаться';
+ return base.includes(cut)?base.replace(cut,giftLine(bonusAmount)+cut):base+giftLine(bonusAmount);
+}
+export function lotActiveSrv(lot,nowMs){
+ return !!lot&&lot.status!=='burned'&&lot.status!=='exhausted'&&!(Number(lot.expiresAtMs||0)>0&&Number(lot.expiresAtMs)<=nowMs);
+}
+export function availableFromLots(lots,nowMs){
+ return (lots||[]).filter(l=>lotActiveSrv(l,nowMs))
+  .reduce((sum,l)=>sum+Math.max(0,Number(l.remaining||0)-Number(l.reserved||0)),0);
 }
